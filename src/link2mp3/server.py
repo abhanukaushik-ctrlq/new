@@ -154,7 +154,7 @@ def _yt_dlp_base_args() -> list[str]:
     args += [
         "--retries", "3",
         "--fragment-retries", "3",
-        "--extractor-args", "youtube:player_client=android,web_safari,web_creator,default",
+        "--extractor-args", "youtube:player_client=tv_embedded,android_vr,ios,web_safari,web_creator,mweb,default",
     ]
     cookies = _cookies_file()
     if cookies:
