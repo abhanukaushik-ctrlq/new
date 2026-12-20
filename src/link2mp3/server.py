@@ -133,6 +133,12 @@ def _yt_dlp_base_args() -> list[str]:
             args += ["--js-runtimes", "node"]
         else:
             args += ["--js-runtimes", "deno"]
+    # More resilient defaults for cloud IPs / flaky networks.
+    args += [
+        "--retries", "3",
+        "--fragment-retries", "3",
+        "--extractor-args", "youtube:player_client=android,web_safari,web_creator,default",
+    ]
     return args
 
 
