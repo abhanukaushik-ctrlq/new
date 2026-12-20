@@ -21,11 +21,14 @@
     .field label { font-size:0.9rem; font-weight:700; }
     .field input { width:100%; padding:14px 14px; border-radius:12px; border:1px solid rgba(0,0,0,0.14); font:inherit; background:#fff; }
     .auth-btn { appearance:none; border:1px solid #111; background:#111; color:#fff; padding:14px 16px; border-radius:14px; font:inherit; font-weight:700; cursor:pointer; width:100%; margin-top:8px; }
+    .auth-btn.secondary { background:#fff; color:#111; border-color:rgba(0,0,0,.14); }
     .auth-btn:hover { transform: translateY(-1px); }
     .status { margin-top: 14px; min-height: 20px; color:#555; font-size:0.95rem; }
     .status.error { color:#b42318; }
     .toggle { margin-top: 16px; font-size:0.92rem; color:#555; }
     .toggle button { background:none; border:none; color:#111; font:inherit; font-weight:700; cursor:pointer; padding:0; text-decoration:underline; }
+    .divider { margin:16px 0; text-align:center; color:#888; font-size:.85rem; }
+    .hidden { display:none; }
   </style>
 </head>
 <body>
@@ -39,6 +42,12 @@
     </div>
     <h1 id="title">Create your account</h1>
     <p class="muted" id="subtitle">First-time setup. Create a local account to use Link2MP3 on this computer.</p>
+
+    <div id="socialWrap" class="hidden">
+      <button class="auth-btn" id="googleBtn" type="button">Continue with Google</button>
+      <button class="auth-btn secondary" id="githubBtn" type="button">Continue with GitHub</button>
+      <div class="divider">or use local account</div>
+    </div>
 
     <form id="authForm">
       <div class="field">
@@ -59,7 +68,7 @@
     </div>
   </main>
 
-  <script>
+  <script type="module">
     const statusEl = document.getElementById('status');
     const titleEl = document.getElementById('title');
     const subtitleEl = document.getElementById('subtitle');
@@ -69,24 +78,49 @@
     const toggleBtn = document.getElementById('toggleBtn');
     const emailEl = document.getElementById('email');
     const passwordEl = document.getElementById('password');
+    const socialWrap = document.getElementById('socialWrap');
 
     let mode = new URLSearchParams(location.search).get('mode') === 'login' ? 'login' : 'signup';
-
-    function setStatus(msg, err) {
-      statusEl.textContent = msg || '';
-      statusEl.className = 'status' + (err ? ' error' : '');
-    }
-
+    function setStatus(msg, err) { statusEl.textContent = msg || ''; statusEl.className = 'status' + (err ? ' error' : ''); }
     function render() {
       const signup = mode === 'signup';
       titleEl.textContent = signup ? 'Create your account' : 'Welcome back';
-      subtitleEl.textContent = signup
-        ? 'First-time setup. Create a local account to use Link2MP3 on this computer.'
-        : 'Sign in to your local Link2MP3 account.';
+      subtitleEl.textContent = signup ? 'Sign in with Google/GitHub, or create a local account for this computer.' : 'Sign in with Google/GitHub, or use your local account.';
       submitBtn.textContent = signup ? 'Create account' : 'Sign in';
       toggleText.textContent = signup ? 'Already have an account?' : 'Need an account?';
       toggleBtn.textContent = signup ? 'Sign in' : 'Create account';
       passwordEl.autocomplete = signup ? 'new-password' : 'current-password';
+    }
+
+    async function getConfig() {
+      try { const r = await fetch('/api/config'); return await r.json(); } catch { return {}; }
+    }
+
+    const cfg = await getConfig();
+    if (cfg.supabase_url && cfg.supabase_anon_key) {
+      socialWrap.classList.remove('hidden');
+      const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
+      const supabase = createClient(cfg.supabase_url, cfg.supabase_anon_key);
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        localStorage.setItem('sb-access-token', session.access_token);
+        document.cookie = `sb-access-token=${session.access_token}; path=/; max-age=${session.expires_in || 3600}; samesite=lax`;
+        location.href = '/';
+      }
+      supabase.auth.onAuthStateChange((_event, session) => {
+        if (session?.access_token) {
+          localStorage.setItem('sb-access-token', session.access_token);
+          document.cookie = `sb-access-token=${session.access_token}; path=/; max-age=${session.expires_in || 3600}; samesite=lax`;
+          location.href = '/';
+        }
+      });
+      async function signIn(provider) {
+        setStatus(`Redirecting to ${provider}...`);
+        const { error } = await supabase.auth.signInWithOAuth({ provider, options: { redirectTo: window.location.origin + '/login.html' } });
+        if (error) setStatus(error.message || 'Login failed', true);
+      }
+      document.getElementById('googleBtn').onclick = () => signIn('google');
+      document.getElementById('githubBtn').onclick = () => signIn('github');
     }
 
     async function loadStatus() {
@@ -97,34 +131,20 @@
         mode = d.needs_signup ? 'signup' : (new URLSearchParams(location.search).get('mode') || 'login');
         toggleWrap.style.display = d.needs_signup ? 'none' : 'block';
         render();
-      } catch (e) {
-        render();
-      }
+      } catch { render(); }
     }
 
     toggleBtn.addEventListener('click', () => { mode = mode === 'signup' ? 'login' : 'signup'; setStatus(''); render(); });
-
     document.getElementById('authForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      setStatus('');
-      submitBtn.disabled = true;
+      e.preventDefault(); setStatus(''); submitBtn.disabled = true;
       try {
         const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
-        const r = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: emailEl.value.trim(), password: passwordEl.value })
-        });
+        const r = await fetch(endpoint, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ email: emailEl.value.trim(), password: passwordEl.value }) });
         const d = await r.json().catch(() => ({}));
         if (!r.ok || d.error) throw new Error(d.error || 'Something went wrong');
         location.href = '/';
-      } catch (err) {
-        setStatus(err.message || 'Failed', true);
-      } finally {
-        submitBtn.disabled = false;
-      }
+      } catch (err) { setStatus(err.message || 'Failed', true); } finally { submitBtn.disabled = false; }
     });
-
     loadStatus();
   </script>
 </body>

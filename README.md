@@ -101,11 +101,14 @@ irm https://raw.githubusercontent.com/abhanukaushik-ctrlq/link-to-mp3/main/insta
 
 ## How It Works
 
-1. Launch `link2mp3`.
-2. Paste a YouTube / YouTube Music / Spotify track URL.
-3. (Optional) Fetch the title and rename the output file.
-4. (Optional) Choose a destination folder (e.g., USB drive).
-5. Convert and download your MP3.
+1. Install and launch `link2mp3`.
+2. On first startup, create a local account (simple signup screen).
+3. Paste a YouTube / YouTube Music / Spotify track URL.
+4. (Optional) Fetch the title and rename the output file.
+5. (Optional) Choose a destination folder (e.g., USB drive).
+6. Convert and download your MP3.
+
+> Your account is stored locally on your computer (no external auth service required).
 
 ## Requirements
 
