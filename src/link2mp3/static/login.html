@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sign in • Link2MP3</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;700;800&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css" />
+  <style>
+    body { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+    .auth-card { width: min(520px, 100%); background: rgba(255,255,255,0.92); border: 1px solid rgba(0,0,0,0.08); border-radius: 24px; padding: 28px; box-shadow: 0 20px 60px rgba(0,0,0,0.08); }
+    .brand { display:flex; align-items:center; gap:12px; margin-bottom: 18px; }
+    .brand img { width:44px; height:44px; border-radius:12px; object-fit:cover; }
+    .brand .name { font-weight:800; font-size:1.1rem; }
+    h1 { font-size: 2rem; line-height:1.1; margin: 8px 0 10px; }
+    .muted { color:#666; margin-bottom: 20px; }
+    .btns { display:grid; gap:12px; margin-top: 18px; }
+    .auth-btn { appearance:none; border:1px solid rgba(0,0,0,0.12); background:#fff; color:#111; padding:14px 16px; border-radius:14px; font:inherit; font-weight:700; cursor:pointer; width:100%; }
+    .auth-btn.primary { background:#111; color:#fff; border-color:#111; }
+    .auth-btn:hover { transform: translateY(-1px); }
+    .status { margin-top: 14px; min-height: 20px; color:#555; font-size:0.95rem; }
+    .small { margin-top: 18px; font-size:0.85rem; color:#777; }
+  </style>
+</head>
+<body>
+  <main class="auth-card">
+    <div class="brand">
+      <img src="/logo.jpg" alt="Link2MP3 logo" onerror="this.style.display='none'">
+      <div>
+        <div class="eyebrow">Link2MP3</div>
+        <div class="name">Private link-to-MP3 workspace</div>
+      </div>
+    </div>
+    <h1>Sign in to continue.</h1>
+    <p class="muted">Use a fast social login. Your account is managed securely by Supabase Auth.</p>
+
+    <div class="btns">
+      <button class="auth-btn primary" id="githubBtn">Continue with GitHub</button>
+      <button class="auth-btn" id="googleBtn">Continue with Google</button>
+    </div>
+
+    <div class="status" id="status"></div>
+    <p class="small">By continuing, you’ll be redirected back to this app after sign-in.</p>
+  </main>
+
+  <script type="module">
+    import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+
+    const statusEl = document.getElementById('status');
+    const setStatus = (msg) => statusEl.textContent = msg || '';
+
+    async function getConfig() {
+      const r = await fetch('/api/config');
+      return await r.json();
+    }
+
+    function storeToken(session) {
+      if (session?.access_token) {
+        localStorage.setItem('sb-access-token', session.access_token);
+        document.cookie = `sb-access-token=${session.access_token}; path=/; max-age=${session.expires_in || 3600}; samesite=lax`;
+      }
+    }
+
+    const cfg = await getConfig();
+    if (!cfg.supabase_url || !cfg.supabase_anon_key) {
+      setStatus('Auth is not configured on the server (missing SUPABASE_URL/SUPABASE_ANON_KEY).');
+      throw new Error('Missing Supabase config');
+    }
+
+    const supabase = createClient(cfg.supabase_url, cfg.supabase_anon_key);
+
+    // Handle OAuth redirect return
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session) {
+      storeToken(session);
+      setStatus('Signed in. Redirecting...');
+      location.href = '/';
+    }
+
+    supabase.auth.onAuthStateChange((_event, session) => {
+      if (session) {
+        storeToken(session);
+        location.href = '/';
+      }
+    });
+
+    async function signIn(provider) {
+      setStatus(`Redirecting to ${provider}...`);
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider,
+        options: { redirectTo: window.location.origin + '/login.html' }
+      });
+      if (error) setStatus(error.message || 'Login failed');
+    }
+
+    document.getElementById('githubBtn').addEventListener('click', () => signIn('github'));
+    document.getElementById('googleBtn').addEventListener('click', () => signIn('google'));
+  </script>
+</body>
+</html>

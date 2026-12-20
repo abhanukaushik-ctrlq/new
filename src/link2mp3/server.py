@@ -25,7 +25,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from flask import Flask, Response, jsonify, request, send_file, send_from_directory
+from flask import Flask, Response, jsonify, redirect, request, send_file, send_from_directory
 
 PKG_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PKG_DIR / "static"
@@ -33,6 +33,54 @@ DOWNLOAD_DIR = Path(tempfile.gettempdir()) / "link2mp3-downloads"
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="")
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "link2mp3-dev-secret")
+
+SUPABASE_URL = (os.environ.get("SUPABASE_URL") or "").rstrip("/")
+SUPABASE_ANON_KEY = (os.environ.get("SUPABASE_ANON_KEY") or "").strip()
+AUTH_REQUIRED = (os.environ.get("AUTH_REQUIRED", "1").strip().lower() not in {"0", "false", "no"})
+
+
+def _auth_user() -> Optional[Dict[str, Any]]:
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+        return {"id": "local", "email": "local@disabled"} if not AUTH_REQUIRED else None
+    auth = request.headers.get("Authorization", "")
+    token = ""
+    if auth.lower().startswith("bearer "):
+        token = auth.split(" ", 1)[1].strip()
+    if not token:
+        token = (request.cookies.get("sb-access-token") or "").strip()
+    if not token:
+        return None
+    try:
+        req = urllib.request.Request(
+            f"{SUPABASE_URL}/auth/v1/user",
+            headers={
+                "apikey": SUPABASE_ANON_KEY,
+                "Authorization": f"Bearer {token}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            if isinstance(data, dict) and data.get("id"):
+                return data
+    except Exception:
+        return None
+    return None
+
+
+@app.before_request
+def _require_auth():
+    if not AUTH_REQUIRED:
+        return None
+    p = request.path or "/"
+    if p.startswith("/static/") or p in {"/login.html", "/login.js", "/style.css", "/logo.jpg", "/logo.svg", "/donation.jpg", "/favicon.ico"}:
+        return None
+    if p in {"/api/config"}:
+        return None
+    if p.startswith("/api/"):
+        if not _auth_user():
+            return jsonify({"error": "Authentication required"}), 401
+    return None
 
 # In-memory job store (simple, single-user local app)
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -806,9 +854,35 @@ def jobs_file(job_id: str):
 
 
 # Static frontend
+@app.get("/api/config")
+def api_config():
+    return jsonify({
+        "supabase_url": SUPABASE_URL,
+        "supabase_anon_key": SUPABASE_ANON_KEY,
+        "auth_required": AUTH_REQUIRED and bool(SUPABASE_URL and SUPABASE_ANON_KEY),
+    })
+
+
+@app.get("/api/me")
+def api_me():
+    user = _auth_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    return jsonify({"ok": True, "user": {"id": user.get("id"), "email": user.get("email")}})
+
+
+@app.get("/login")
+def login_page():
+    return send_from_directory(app.static_folder, "login.html")
+
+
 @app.get("/")
 def index():
-    return send_from_directory(str(STATIC_DIR), "index.html")
+    # If auth is enabled, require login for the main app page.
+    if AUTH_REQUIRED and SUPABASE_URL and SUPABASE_ANON_KEY:
+        if not _auth_user():
+            return redirect("/login.html")
+    return send_from_directory(app.static_folder, "index.html")
 
 
 @app.get("/<path:path>")
