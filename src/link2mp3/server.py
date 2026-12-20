@@ -124,6 +124,23 @@ def _yt_dlp_cmd() -> list[str]:
     return [sys.executable, "-m", "yt_dlp"]
 
 
+def _cookies_file() -> Optional[str]:
+    # Option 1: path to cookies file
+    p = (os.environ.get("YTDLP_COOKIES_FILE") or "").strip()
+    if p and Path(p).exists():
+        return p
+    # Option 2: cookies content in env var (Netscape cookies.txt format)
+    content = (os.environ.get("YTDLP_COOKIES") or "").strip()
+    if content:
+        pth = Path(tempfile.gettempdir()) / "link2mp3-cookies.txt"
+        try:
+            pth.write_text(content + "\n", encoding="utf-8")
+            return str(pth)
+        except Exception:
+            return None
+    return None
+
+
 def _yt_dlp_base_args() -> list[str]:
     args: list[str] = []
     # Use Node for YouTube JS challenge solving when available (improves reliability).
@@ -139,6 +156,12 @@ def _yt_dlp_base_args() -> list[str]:
         "--fragment-retries", "3",
         "--extractor-args", "youtube:player_client=android,web_safari,web_creator,default",
     ]
+    cookies = _cookies_file()
+    if cookies:
+        args += ["--cookies", cookies]
+    proxy = (os.environ.get("YTDLP_PROXY") or "").strip()
+    if proxy:
+        args += ["--proxy", proxy]
     return args
 
 
