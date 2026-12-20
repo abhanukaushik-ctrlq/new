@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Link to MP3</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="page-bg">
+    <span class="glow glow-a"></span>
+    <span class="glow glow-b"></span>
+  </div>
+
+  <main class="app">
+    <header class="hero">
+      <div class="brand">
+        <img src="logo.jpg" alt="Link2MP3 logo" class="brand-logo" />
+        <div class="brand-mark">
+          <p class="eyebrow">YT / YT Music / Spotify link</p>
+          <p class="brand-name">Link2MP3</p>
+        </div>
+      </div>
+      <h1>Turn a link into an <span class="accent">MP3</span>.</h1>
+      <p class="sub">Paste a link, pick a name, download the audio. Built for local use with the included Python server.</p>
+    </header>
+
+    <div class="statusbar" id="statusbar">
+      <div class="statusbar-left">
+        <span class="status-dot" id="statusDot"></span>
+        <span class="statusbar-text" id="statusbarText">Ready to vibe. Paste a link and let’s go.</span>
+      </div>
+      <div class="statusbar-right" id="statusbarRight">Link2MP3</div>
+    </div>
+
+    <div class="cat-card card">
+      <div class="cat-stage">
+        <div class="cat">
+          <div class="cat-ear left"></div>
+          <div class="cat-ear right"></div>
+          <div class="cat-face">
+            <div class="cat-eye left"><span class="cat-pupil"></span></div>
+            <div class="cat-eye right"><span class="cat-pupil"></span></div>
+            <div class="cat-nose"></div>
+            <div class="cat-mouth"></div>
+            <div class="cat-whisker w1"></div>
+            <div class="cat-whisker w2"></div>
+            <div class="cat-whisker w3"></div>
+            <div class="cat-whisker w4"></div>
+          </div>
+          <div class="cat-body">
+            <div class="cat-paw left"></div>
+            <div class="cat-paw right"></div>
+          </div>
+          <div class="cat-tail"></div>
+        </div>
+        <div class="music-notes"><span>♪</span><span>♫</span><span>♪</span></div>
+      </div>
+      <div class="cat-copy">
+        <p class="cat-title">The Link2MP3 Cat is on duty</p>
+        <p class="cat-text">Drop a link. I’ll fetch the vibes, track the progress, and guard your MP3s like they’re treasure.</p>
+      </div>
+    </div>
+
+    <section class="card">
+      <label class="field">
+        <span class="label">Music link</span>
+        <div class="input-row">
+          <input id="urlInput" type="url" placeholder="https://music.youtube.com/watch?v=..." autocomplete="off" spellcheck="false" />
+          <button id="fetchBtn" class="btn btn-secondary" type="button" title="Fetch title">
+            <span class="btn-text">Fetch title</span>
+          </button>
+        </div>
+        <p class="hint">Supports YouTube, YouTube Music, and Spotify track links (Spotify is resolved by searching YouTube).</p>
+      </label>
+
+      <div class="meta" id="metaBox" aria-live="polite">
+        <div class="meta-thumb" id="metaThumb">
+          <div class="thumb-placeholder" id="thumbPlaceholder">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M9 18V5l10-2v13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="7" cy="18" r="2" stroke="currentColor" stroke-width="1.6"/>
+              <circle cx="17" cy="16" r="2" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+          </div>
+          <img id="thumbImg" alt="" />
+        </div>
+        <div class="meta-body">
+          <p class="meta-label">Detected track</p>
+          <p class="meta-title" id="metaTitle">Nothing fetched yet</p>
+          <p class="meta-sub" id="metaSub">Paste a link and hit “Fetch title”.</p>
+        </div>
+      </div>
+
+      <label class="field">
+        <span class="label">File name (rename before download)</span>
+        <div class="input-row">
+          <input id="nameInput" type="text" placeholder="my-song" autocomplete="off" />
+          <span class="ext">.mp3</span>
+        </div>
+        <p class="hint">Illegal filename characters are cleaned automatically.</p>
+      </label>
+
+      <label class="field">
+        <span class="label">Save to folder (optional, for USB/disk)</span>
+        <input id="saveDirInput" type="text" placeholder="/media/you/USB  or  D:\Music" autocomplete="off" />
+        <p class="hint">Leave empty to download via browser. Set a folder path (e.g. your USB drive) to save the MP3 directly there.</p>
+      </label>
+
+      <div class="actions">
+        <button id="convertBtn" class="btn btn-primary" type="button">
+          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="btn-text">Convert &amp; Download MP3</span>
+        </button>
+        <p class="status" id="statusText">Ready.</p>
+      </div>
+
+      <div class="progress-wrap" id="progressWrap" aria-hidden="true">
+        <div class="progress-top">
+          <span class="progress-label" id="progressLabel">Starting...</span>
+          <span class="progress-pct" id="progressPct">0%</span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+        <div class="progress-meta">
+          <span id="progressSpeed">Speed: —</span>
+          <span id="progressEta">ETA: —</span>
+          <span id="progressSize">Size: —</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="note-head">
+        <span class="note-dot" style="background:#2a7a64"></span>
+        <p class="note-title">Playlist migration (new)</p>
+      </div>
+      <p class="hint" style="margin-top:0;margin-bottom:14px;">Paste a playlist link, load songs, untick what you don't want, and download the rest to your folder/USB. Duplicates are checked by YouTube video ID.</p>
+      <label class="field">
+        <span class="label">Playlist link</span>
+        <div class="input-row">
+          <input id="playlistInput" type="url" placeholder="https://music.youtube.com/playlist?list=..." autocomplete="off" spellcheck="false" />
+          <button id="loadPlaylistBtn" class="btn btn-secondary" type="button"><span class="btn-text">Load playlist</span></button>
+        </div>
+      </label>
+      <div class="actions" style="margin-top:14px;">
+        <button id="scanBtn" class="btn btn-secondary" type="button"><span class="btn-text">Scan destination for duplicates</span></button>
+        <button id="downloadSelectedBtn" class="btn btn-primary" type="button"><span class="btn-text">Download selected</span></button>
+        <p class="status" id="plStatus">No playlist loaded.</p>
+      </div>
+      <div class="pl-meta" id="plMeta"></div>
+      <div class="pl-list" id="plList"></div>
+    </section>
+
+    <section class="card card-note">
+      <div class="note-head">
+        <span class="note-dot"></span>
+        <p class="note-title">How it works</p>
+      </div>
+      <ul class="notes">
+        <li><span class="k">Frontend</span> This page is static (HTML/CSS/JS). It can be hosted anywhere.</li>
+        <li><span class="k">Backend</span> Conversion uses the included <code>server.py</code> (Flask + <code>yt-dlp</code> + <code>ffmpeg</code>) running on your machine.</li>
+        <li><span class="k">Spotify</span> Spotify track links are resolved to a track name/artist and searched on YouTube for download.</li>
+      </ul>
+      <p class="note-foot">For personal use only. Respect copyright and platform terms.</p>
+    </section>
+
+    <section class="card card-donate">
+      <div class="note-head">
+        <span class="note-dot donate-dot"></span>
+        <p class="note-title">Support Link2MP3</p>
+      </div>
+      <div class="donate-wrap">
+        <button class="qr-button" id="qrButton" type="button" aria-label="Open donation QR code">
+          <img src="donate-qr.png" alt="Donate QR code" class="donate-qr" />
+          <span class="qr-hint">Click to enlarge</span>
+        </button>
+        <div class="donate-copy">
+          <p class="donate-title">Help keep Link2MP3 free for everyone ❤️</p>
+          <p class="donate-text">If this app saved you time or brought your favorite music closer, please consider supporting it. Building and maintaining tools like this takes real effort, late nights, and ongoing cost.</p>
+          <p class="donate-text donate-text-strong">Your small donation helps keep Link2MP3 free, alive, and improving for everyone.</p>
+          <p class="donate-sub">Scan the QR code to donate. Every bit of support truly means a lot.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer class="foot">
+      <span>link → mp3</span>
+      <span class="foot-right" id="serverBadge">
+        <span class="badge-dot" id="badgeDot"></span>
+        <span id="badgeText">checking server…</span>
+      </span>
+    </footer>
+  </main>
+
+
+  <div class="qr-modal" id="qrModal" aria-hidden="true">
+    <div class="qr-modal-backdrop" id="qrModalBackdrop"></div>
+    <div class="qr-modal-card" role="dialog" aria-modal="true" aria-label="Donation QR code">
+      <button class="qr-close" id="qrClose" type="button" aria-label="Close">×</button>
+      <p class="qr-modal-title">Support Link2MP3 ❤️</p>
+      <img src="donate-qr.png" alt="Donate QR code large" class="qr-modal-img" />
+      <p class="qr-modal-text">Scan to donate. Your support keeps this tool free for everyone.</p>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
