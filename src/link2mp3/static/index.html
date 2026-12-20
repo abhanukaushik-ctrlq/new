@@ -209,5 +209,19 @@
     </div>
   </div>
   <script src="app.js"></script>
+  <script>
+    (async () => {
+      try {
+        const r = await fetch('/api/auth/status');
+        const d = await r.json();
+        if (!d.logged_in) return;
+        const btn = document.createElement('button');
+        btn.textContent = 'Sign out';
+        btn.style.cssText = 'position:fixed;top:14px;right:14px;z-index:9999;padding:10px 14px;border-radius:12px;border:1px solid rgba(0,0,0,.12);background:#fff;font:inherit;font-weight:700;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.08)';
+        btn.onclick = async () => { await fetch('/api/auth/logout',{method:'POST'}); location.href='/login.html'; };
+        document.body.appendChild(btn);
+      } catch {}
+    })();
+  </script>
 </body>
 </html>

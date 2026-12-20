@@ -25,61 +25,90 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from flask import Flask, Response, jsonify, redirect, request, send_file, send_from_directory
+from flask import Flask, Response, jsonify, redirect, request, send_file, send_from_directory, session
+import sqlite3
+from werkzeug.security import check_password_hash, generate_password_hash
 
 PKG_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PKG_DIR / "static"
 DOWNLOAD_DIR = Path(tempfile.gettempdir()) / "link2mp3-downloads"
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
+def _default_data_dir() -> Path:
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(base) / "link2mp3"
+    return Path.home() / ".local" / "share" / "link2mp3"
+
+DATA_DIR = Path(os.environ.get("LINK2MP3_DATA_DIR") or _default_data_dir())
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "app.db"
+
 app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="")
-app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "link2mp3-dev-secret")
-
-SUPABASE_URL = (os.environ.get("SUPABASE_URL") or "").rstrip("/")
-SUPABASE_ANON_KEY = (os.environ.get("SUPABASE_ANON_KEY") or "").strip()
-AUTH_REQUIRED = (os.environ.get("AUTH_REQUIRED", "1").strip().lower() not in {"0", "false", "no"})
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "link2mp3-local-secret-change-me")
 
 
-def _auth_user() -> Optional[Dict[str, Any]]:
-    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
-        return {"id": "local", "email": "local@disabled"} if not AUTH_REQUIRED else None
-    auth = request.headers.get("Authorization", "")
-    token = ""
-    if auth.lower().startswith("bearer "):
-        token = auth.split(" ", 1)[1].strip()
-    if not token:
-        token = (request.cookies.get("sb-access-token") or "").strip()
-    if not token:
+def _db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _init_db():
+    with _db() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at REAL NOT NULL
+            )
+        """)
+        conn.commit()
+
+
+_init_db()
+
+
+def _user_count() -> int:
+    with _db() as conn:
+        row = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()
+        return int(row["c"] if row else 0)
+
+
+def _get_user_by_email(email: str):
+    with _db() as conn:
+        return conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+
+
+def _get_user_by_id(user_id: int):
+    with _db() as conn:
+        return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+
+def _auth_user():
+    uid = session.get("user_id")
+    if not uid:
         return None
-    try:
-        req = urllib.request.Request(
-            f"{SUPABASE_URL}/auth/v1/user",
-            headers={
-                "apikey": SUPABASE_ANON_KEY,
-                "Authorization": f"Bearer {token}",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            if isinstance(data, dict) and data.get("id"):
-                return data
-    except Exception:
-        return None
-    return None
+    row = _get_user_by_id(int(uid))
+    return dict(row) if row else None
 
 
 @app.before_request
 def _require_auth():
-    if not AUTH_REQUIRED:
-        return None
     p = request.path or "/"
-    if p.startswith("/static/") or p in {"/login.html", "/login.js", "/style.css", "/logo.jpg", "/logo.svg", "/donation.jpg", "/favicon.ico"}:
-        return None
-    if p in {"/api/config"}:
+    public = {"/login", "/login.html", "/style.css", "/logo.jpg", "/logo.svg", "/donation.jpg", "/favicon.ico", "/api/auth/status", "/api/auth/signup", "/api/auth/login"}
+    if p in public or p.startswith("/static/"):
         return None
     if p.startswith("/api/"):
         if not _auth_user():
             return jsonify({"error": "Authentication required"}), 401
+    else:
+        # main app page
+        if p == "/" and not _auth_user():
+            if _user_count() == 0:
+                return redirect("/login.html?mode=signup")
+            return redirect("/login.html")
     return None
 
 # In-memory job store (simple, single-user local app)
@@ -854,21 +883,58 @@ def jobs_file(job_id: str):
 
 
 # Static frontend
-@app.get("/api/config")
-def api_config():
+@app.get("/api/auth/status")
+def auth_status():
+    user = _auth_user()
     return jsonify({
-        "supabase_url": SUPABASE_URL,
-        "supabase_anon_key": SUPABASE_ANON_KEY,
-        "auth_required": AUTH_REQUIRED and bool(SUPABASE_URL and SUPABASE_ANON_KEY),
+        "ok": True,
+        "logged_in": bool(user),
+        "needs_signup": _user_count() == 0,
+        "user": {"id": user.get("id"), "email": user.get("email")} if user else None,
     })
 
 
-@app.get("/api/me")
-def api_me():
-    user = _auth_user()
-    if not user:
-        return jsonify({"error": "Authentication required"}), 401
-    return jsonify({"ok": True, "user": {"id": user.get("id"), "email": user.get("email")}})
+@app.post("/api/auth/signup")
+def auth_signup():
+    if _user_count() > 0 and not _auth_user():
+        # already set up; use login
+        pass
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    password = (data.get("password") or "").strip()
+    if not email or "@" not in email:
+        return jsonify({"error": "Valid email is required"}), 400
+    if len(password) < 6:
+        return jsonify({"error": "Password must be at least 6 characters"}), 400
+    if _get_user_by_email(email):
+        return jsonify({"error": "Account already exists. Please sign in."}), 400
+    with _db() as conn:
+        conn.execute(
+            "INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)",
+            (email, generate_password_hash(password), time.time()),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+    session["user_id"] = int(row["id"])
+    return jsonify({"ok": True, "user": {"id": row["id"], "email": row["email"]}})
+
+
+@app.post("/api/auth/login")
+def auth_login():
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    password = (data.get("password") or "").strip()
+    row = _get_user_by_email(email)
+    if not row or not check_password_hash(row["password_hash"], password):
+        return jsonify({"error": "Invalid email or password"}), 401
+    session["user_id"] = int(row["id"])
+    return jsonify({"ok": True, "user": {"id": row["id"], "email": row["email"]}})
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    session.clear()
+    return jsonify({"ok": True})
 
 
 @app.get("/login")
@@ -878,10 +944,10 @@ def login_page():
 
 @app.get("/")
 def index():
-    # If auth is enabled, require login for the main app page.
-    if AUTH_REQUIRED and SUPABASE_URL and SUPABASE_ANON_KEY:
-        if not _auth_user():
-            return redirect("/login.html")
+    if not _auth_user():
+        if _user_count() == 0:
+            return redirect("/login.html?mode=signup")
+        return redirect("/login.html")
     return send_from_directory(app.static_folder, "index.html")
 
 

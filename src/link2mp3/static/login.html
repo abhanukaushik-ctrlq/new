@@ -13,15 +13,19 @@
     .auth-card { width: min(520px, 100%); background: rgba(255,255,255,0.92); border: 1px solid rgba(0,0,0,0.08); border-radius: 24px; padding: 28px; box-shadow: 0 20px 60px rgba(0,0,0,0.08); }
     .brand { display:flex; align-items:center; gap:12px; margin-bottom: 18px; }
     .brand img { width:44px; height:44px; border-radius:12px; object-fit:cover; }
-    .brand .name { font-weight:800; font-size:1.1rem; }
+    .eyebrow { margin:0; font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:#666; font-weight:700; }
+    .name { font-weight:800; font-size:1.1rem; }
     h1 { font-size: 2rem; line-height:1.1; margin: 8px 0 10px; }
     .muted { color:#666; margin-bottom: 20px; }
-    .btns { display:grid; gap:12px; margin-top: 18px; }
-    .auth-btn { appearance:none; border:1px solid rgba(0,0,0,0.12); background:#fff; color:#111; padding:14px 16px; border-radius:14px; font:inherit; font-weight:700; cursor:pointer; width:100%; }
-    .auth-btn.primary { background:#111; color:#fff; border-color:#111; }
+    .field { display:grid; gap:6px; margin-bottom:12px; }
+    .field label { font-size:0.9rem; font-weight:700; }
+    .field input { width:100%; padding:14px 14px; border-radius:12px; border:1px solid rgba(0,0,0,0.14); font:inherit; background:#fff; }
+    .auth-btn { appearance:none; border:1px solid #111; background:#111; color:#fff; padding:14px 16px; border-radius:14px; font:inherit; font-weight:700; cursor:pointer; width:100%; margin-top:8px; }
     .auth-btn:hover { transform: translateY(-1px); }
     .status { margin-top: 14px; min-height: 20px; color:#555; font-size:0.95rem; }
-    .small { margin-top: 18px; font-size:0.85rem; color:#777; }
+    .status.error { color:#b42318; }
+    .toggle { margin-top: 16px; font-size:0.92rem; color:#555; }
+    .toggle button { background:none; border:none; color:#111; font:inherit; font-weight:700; cursor:pointer; padding:0; text-decoration:underline; }
   </style>
 </head>
 <body>
@@ -29,74 +33,99 @@
     <div class="brand">
       <img src="/logo.jpg" alt="Link2MP3 logo" onerror="this.style.display='none'">
       <div>
-        <div class="eyebrow">Link2MP3</div>
-        <div class="name">Private link-to-MP3 workspace</div>
+        <p class="eyebrow">Link2MP3</p>
+        <div class="name">Private local app</div>
       </div>
     </div>
-    <h1>Sign in to continue.</h1>
-    <p class="muted">Use a fast social login. Your account is managed securely by Supabase Auth.</p>
+    <h1 id="title">Create your account</h1>
+    <p class="muted" id="subtitle">First-time setup. Create a local account to use Link2MP3 on this computer.</p>
 
-    <div class="btns">
-      <button class="auth-btn primary" id="githubBtn">Continue with GitHub</button>
-      <button class="auth-btn" id="googleBtn">Continue with Google</button>
-    </div>
+    <form id="authForm">
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="email" placeholder="you@example.com" required />
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" placeholder="At least 6 characters" required />
+      </div>
+      <button class="auth-btn" id="submitBtn" type="submit">Create account</button>
+    </form>
 
     <div class="status" id="status"></div>
-    <p class="small">By continuing, you’ll be redirected back to this app after sign-in.</p>
+    <div class="toggle" id="toggleWrap" style="display:none">
+      <span id="toggleText">Already have an account?</span>
+      <button id="toggleBtn" type="button">Sign in</button>
+    </div>
   </main>
 
-  <script type="module">
-    import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-
+  <script>
     const statusEl = document.getElementById('status');
-    const setStatus = (msg) => statusEl.textContent = msg || '';
+    const titleEl = document.getElementById('title');
+    const subtitleEl = document.getElementById('subtitle');
+    const submitBtn = document.getElementById('submitBtn');
+    const toggleWrap = document.getElementById('toggleWrap');
+    const toggleText = document.getElementById('toggleText');
+    const toggleBtn = document.getElementById('toggleBtn');
+    const emailEl = document.getElementById('email');
+    const passwordEl = document.getElementById('password');
 
-    async function getConfig() {
-      const r = await fetch('/api/config');
-      return await r.json();
+    let mode = new URLSearchParams(location.search).get('mode') === 'login' ? 'login' : 'signup';
+
+    function setStatus(msg, err) {
+      statusEl.textContent = msg || '';
+      statusEl.className = 'status' + (err ? ' error' : '');
     }
 
-    function storeToken(session) {
-      if (session?.access_token) {
-        localStorage.setItem('sb-access-token', session.access_token);
-        document.cookie = `sb-access-token=${session.access_token}; path=/; max-age=${session.expires_in || 3600}; samesite=lax`;
+    function render() {
+      const signup = mode === 'signup';
+      titleEl.textContent = signup ? 'Create your account' : 'Welcome back';
+      subtitleEl.textContent = signup
+        ? 'First-time setup. Create a local account to use Link2MP3 on this computer.'
+        : 'Sign in to your local Link2MP3 account.';
+      submitBtn.textContent = signup ? 'Create account' : 'Sign in';
+      toggleText.textContent = signup ? 'Already have an account?' : 'Need an account?';
+      toggleBtn.textContent = signup ? 'Sign in' : 'Create account';
+      passwordEl.autocomplete = signup ? 'new-password' : 'current-password';
+    }
+
+    async function loadStatus() {
+      try {
+        const r = await fetch('/api/auth/status');
+        const d = await r.json();
+        if (d.logged_in) { location.href = '/'; return; }
+        mode = d.needs_signup ? 'signup' : (new URLSearchParams(location.search).get('mode') || 'login');
+        toggleWrap.style.display = d.needs_signup ? 'none' : 'block';
+        render();
+      } catch (e) {
+        render();
       }
     }
 
-    const cfg = await getConfig();
-    if (!cfg.supabase_url || !cfg.supabase_anon_key) {
-      setStatus('Auth is not configured on the server (missing SUPABASE_URL/SUPABASE_ANON_KEY).');
-      throw new Error('Missing Supabase config');
-    }
+    toggleBtn.addEventListener('click', () => { mode = mode === 'signup' ? 'login' : 'signup'; setStatus(''); render(); });
 
-    const supabase = createClient(cfg.supabase_url, cfg.supabase_anon_key);
-
-    // Handle OAuth redirect return
-    const { data: { session } } = await supabase.auth.getSession();
-    if (session) {
-      storeToken(session);
-      setStatus('Signed in. Redirecting...');
-      location.href = '/';
-    }
-
-    supabase.auth.onAuthStateChange((_event, session) => {
-      if (session) {
-        storeToken(session);
+    document.getElementById('authForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      setStatus('');
+      submitBtn.disabled = true;
+      try {
+        const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
+        const r = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: emailEl.value.trim(), password: passwordEl.value })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.error) throw new Error(d.error || 'Something went wrong');
         location.href = '/';
+      } catch (err) {
+        setStatus(err.message || 'Failed', true);
+      } finally {
+        submitBtn.disabled = false;
       }
     });
 
-    async function signIn(provider) {
-      setStatus(`Redirecting to ${provider}...`);
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider,
-        options: { redirectTo: window.location.origin + '/login.html' }
-      });
-      if (error) setStatus(error.message || 'Login failed');
-    }
-
-    document.getElementById('githubBtn').addEventListener('click', () => signIn('github'));
-    document.getElementById('googleBtn').addEventListener('click', () => signIn('google'));
+    loadStatus();
   </script>
 </body>
 </html>
