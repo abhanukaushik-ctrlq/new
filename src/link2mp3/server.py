@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.parse
 import urllib.request
 import uuid
@@ -32,10 +33,15 @@ STATIC_DIR = PKG_DIR / "static"
 DOWNLOAD_DIR = Path(tempfile.gettempdir()) / "link2mp3-downloads"
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="")
+# Static files are served by explicit routes below (so we control caching headers).
+app = Flask(__name__, static_folder=None)
 
 # Bump when server API/frontend contract changes. Used to detect stale running instances.
-API_VERSION = 3
+API_VERSION = 4
+try:
+    from . import __version__ as APP_VERSION
+except Exception:
+    APP_VERSION = "0.2.0"
 
 # In-memory job store (simple, single-user local app)
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -186,6 +192,35 @@ def _yt_dlp_cmd() -> list[str]:
 
 # Apply CA bundle config before any network call happens.
 _configure_ssl()
+
+LOG_PATH = Path(tempfile.gettempdir()) / "link2mp3-server.log"
+
+
+def _log_exception(exc: BaseException) -> str:
+    tb = traceback.format_exc()
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] {type(exc).__name__}: {exc}\n{tb}\n")
+    except Exception:
+        pass
+    try:
+        print(tb, file=sys.stderr)
+    except Exception:
+        pass
+    return f"{type(exc).__name__}: {exc}"
+
+
+@app.errorhandler(Exception)
+def _handle_unexpected(exc):
+    from werkzeug.exceptions import HTTPException
+    if isinstance(exc, HTTPException):
+        if (request.path or "").startswith("/api/"):
+            return jsonify({"error": f"{exc.name}: {exc.description}"}), exc.code or 500
+        return exc
+    detail = _log_exception(exc)
+    if (request.path or "").startswith("/api/"):
+        return jsonify({"error": f"Server error: {detail}"}), 500
+    return "Internal Server Error", 500
 
 
 def _cookies_file() -> Optional[str]:
@@ -496,6 +531,8 @@ def health():
     return jsonify({
         "ok": True,
         "api_version": API_VERSION,
+        "version": APP_VERSION,
+        "pid": os.getpid(),
         "yt_dlp": ytdlp[0],
         "ffmpeg_found": bool(ff),
         "ffmpeg": ff or "",
@@ -947,16 +984,23 @@ def jobs_file(job_id: str):
 
 
 # Static frontend
+def _no_cache(resp):
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
+
+
 @app.get("/")
 def index():
-    return send_from_directory(str(STATIC_DIR), "index.html")
+    return _no_cache(send_from_directory(str(STATIC_DIR), "index.html"))
 
 
 @app.get("/<path:path>")
 def static_files(path: str):
     allowed = {"index.html", "style.css", "app.js", "favicon.ico", "favicon.png", "logo.jpg", "icon.png", "donate-qr.png"}
     if path in allowed and (STATIC_DIR / path).exists():
-        return send_from_directory(str(STATIC_DIR), path)
+        return _no_cache(send_from_directory(str(STATIC_DIR), path))
     return jsonify({"error": "Not found"}), 404
 
 
@@ -1017,6 +1061,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "5000")), help="Port (default: 5000)")
     parser.add_argument("--no-open", action="store_true", help="Do not open the browser automatically")
     parser.add_argument("--install-desktop", action="store_true", help="Create desktop/start menu shortcuts (and best-effort taskbar pin)")
+    parser.add_argument("--version", action="version", version=f"link2mp3 {APP_VERSION} (api {API_VERSION})")
     args = parser.parse_args(argv)
 
     if args.install_desktop:
@@ -1046,7 +1091,8 @@ def main(argv: list[str] | None = None) -> int:
             webbrowser.open(url)
         return 0
 
-    print(f"link2mp3 running at {url}")
+    print(f"link2mp3 {APP_VERSION} (api {API_VERSION}) running at {url}")
+    print(f"Error log: {LOG_PATH}")
     print("Paste a YouTube/Spotify link, rename it, and download the MP3.")
     print("")
     print("============================================================")

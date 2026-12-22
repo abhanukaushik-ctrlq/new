@@ -11,6 +11,18 @@ APP_LABEL="Link2MP3"
 INSTALL_DIR="${LINK2MP3_HOME:-$HOME/.local/share/link2mp3}"
 BIN_DIR="$HOME/.local/bin"
 
+# Always install fresh code: never reuse cached wheels from older versions.
+export PIP_NO_CACHE_DIR=1
+export PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# Stop any old Link2MP3 server still running (otherwise it keeps serving stale code in memory).
+stop_running() {
+  pkill -f "bin/link2mp3" >/dev/null 2>&1 || true
+  pkill -f "venvs/link2mp3" >/dev/null 2>&1 || true
+  pkill -f " -m link2mp3" >/dev/null 2>&1 || true
+  sleep 0.3
+}
+
 # Colors
 if [ -t 1 ] && [ "${NO_COLOR:-}" = "" ]; then
   C_RESET=$'\033[0m'
@@ -230,7 +242,9 @@ install_app() {
 
   if need_cmd pipx; then
     spin_start "Installing link2mp3 with pipx"
-    if pipx install --force "git+${REPO_URL}" >/tmp/link2mp3-install.log 2>&1; then
+    if pipx install --force --pip-args="--no-cache-dir --force-reinstall" "git+${REPO_URL}" >/tmp/link2mp3-install.log 2>&1; then
+      spin_stop 0 "Installed with pipx"
+    elif pipx install --force "git+${REPO_URL}" >/tmp/link2mp3-install.log 2>&1; then
       spin_stop 0 "Installed with pipx"
     else
       spin_stop 1 "pipx install failed (see /tmp/link2mp3-install.log)"
@@ -239,6 +253,17 @@ install_app() {
     fi
   else
     _install_venv "$py"
+  fi
+  # Make sure no stale server process survives, and report the installed version.
+  stop_running
+  local ver=""
+  if need_cmd link2mp3; then
+    ver="$(link2mp3 --version 2>/dev/null || true)"
+  elif [ -x "$BIN_DIR/link2mp3" ]; then
+    ver="$("$BIN_DIR/link2mp3" --version 2>/dev/null || true)"
+  fi
+  if [ -n "$ver" ]; then
+    ok "Installed: $ver"
   fi
 }
 
@@ -312,7 +337,7 @@ _install_venv() {
   local pip_pid=$!
   progress_bar "$pip_pid" "Setting up installer" || true
 
-  "$INSTALL_DIR/venv/bin/python" -m pip install --upgrade "git+${REPO_URL}" >>/tmp/link2mp3-install.log 2>&1 &
+  "$INSTALL_DIR/venv/bin/python" -m pip install --no-cache-dir --force-reinstall --upgrade "git+${REPO_URL}" >>/tmp/link2mp3-install.log 2>&1 &
   local install_pid=$!
   if ! progress_bar "$install_pid" "Downloading & installing Link2MP3"; then
     err "Installation failed"
@@ -368,6 +393,7 @@ ensure_path_hint() {
 
 main() {
   banner
+  stop_running
   local os
   os="$(uname -s || echo unknown)"
 

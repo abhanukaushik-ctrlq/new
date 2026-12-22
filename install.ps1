@@ -3,6 +3,7 @@
 #   irm https://raw.githubusercontent.com/abhanukaushik-ctrlq/link-to-mp3/main/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
+$env:PIP_NO_CACHE_DIR = "1"
 $RepoUrl = if ($env:LINK2MP3_REPO) { $env:LINK2MP3_REPO } else { "https://github.com/abhanukaushik-ctrlq/link-to-mp3.git" }
 $InstallDir = if ($env:LINK2MP3_HOME) { $env:LINK2MP3_HOME } else { Join-Path $env:LOCALAPPDATA "link2mp3" }
 $BinDir = Join-Path $InstallDir "bin"
@@ -37,7 +38,7 @@ New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $pipx = Get-Command pipx -ErrorAction SilentlyContinue
 if ($pipx) {
   Info "Installing with pipx..."
-  pipx install --force "git+$RepoUrl"
+  pipx install --force --pip-args="--no-cache-dir --force-reinstall" "git+$RepoUrl"
 } else {
   Info "Installing into a local virtual environment..."
   $venv = Join-Path $InstallDir "venv"
@@ -46,7 +47,7 @@ if ($pipx) {
   }
   $venvPy = Join-Path $venv "Scripts\python.exe"
   & $venvPy -m pip install --upgrade pip | Out-Null
-  & $venvPy -m pip install --upgrade "git+$RepoUrl"
+  & $venvPy -m pip install --no-cache-dir --force-reinstall --upgrade "git+$RepoUrl"
 
   # shim
   $shim = Join-Path $BinDir "link2mp3.cmd"
