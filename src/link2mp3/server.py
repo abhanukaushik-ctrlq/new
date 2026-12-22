@@ -34,6 +34,9 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="")
 
+# Bump when server API/frontend contract changes. Used to detect stale running instances.
+API_VERSION = 3
+
 # In-memory job store (simple, single-user local app)
 JOBS: Dict[str, Dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
@@ -490,7 +493,13 @@ def _resolve_to_youtube(url: str) -> tuple[str, Dict[str, Any]]:
 def health():
     ff = _ffmpeg_location()
     ytdlp = _yt_dlp_cmd()
-    return jsonify({"ok": True, "yt_dlp": ytdlp[0], "ffmpeg_found": bool(ff)})
+    return jsonify({
+        "ok": True,
+        "api_version": API_VERSION,
+        "yt_dlp": ytdlp[0],
+        "ffmpeg_found": bool(ff),
+        "ffmpeg": ff or "",
+    })
 
 
 @app.get("/api/info")
@@ -966,7 +975,12 @@ def _port_is_ours(host: str, port: int) -> bool:
         req = urllib.request.Request(f"http://{host}:{port}/api/health", headers={"User-Agent": "link2mp3"})
         with urllib.request.urlopen(req, timeout=1.5) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            return bool(data.get("ok")) and "yt_dlp" in data
+            # Only reuse an instance running the same API version (avoids stale old server).
+            return (
+                bool(data.get("ok"))
+                and "yt_dlp" in data
+                and data.get("api_version") == API_VERSION
+            )
     except Exception:
         return False
 
@@ -1022,6 +1036,8 @@ def main(argv: list[str] | None = None) -> int:
 
     port, already_running = _pick_port(args.host, args.port)
     url = f"http://{args.host}:{port}"
+    if port != args.port and not already_running and _port_open(args.host, args.port):
+        print(f"[link2mp3] Port {args.port} is in use (possibly an older Link2MP3). Using port {port} instead.")
 
     if already_running:
         print(f"link2mp3 is already running at {url}")

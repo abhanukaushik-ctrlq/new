@@ -216,7 +216,51 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    // Keep the blob URL alive long enough for Safari (macOS) to start reading large files.
+    setTimeout(() => URL.revokeObjectURL(href), 60000);
+  }
+
+  async function startJobWithRetry(payload) {
+    const delays = [3000, 5000];
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      let res;
+      try {
+        res = await fetch(API_BASE + '/api/jobs/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      } catch (e) {
+        throw new Error('Cannot reach the Link2MP3 server. Make sure the app is still running, then reload the page.');
+      }
+      // Free-hosted instances may return 502/503/504 while waking up.
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < delays.length) {
+        setStatus('Server is waking up, retrying...', 'ok');
+        await new Promise(r => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      return res;
+    }
+    return null;
+  }
+
+  // Fallback for older installed servers that predate /api/jobs/start.
+  async function legacyDownload(url, safeName) {
+    setStatus('Using compatibility mode...', 'ok');
+    const res = await fetch(API_BASE + '/api/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: url, filename: safeName })
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.error || `Download failed (HTTP ${res.status}).`);
+    }
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) throw new Error('Server returned an empty file.');
+    const finalName = filenameFromDisposition(res.headers.get('Content-Disposition'), safeName + '.mp3');
+    downloadBlob(blob, finalName);
+    setStatus('Downloaded: ' + finalName, 'ok');
   }
 
   function filenameFromDisposition(disposition, fallback) {
@@ -253,13 +297,22 @@
     setStatus('Starting conversion...');
 
     try {
-      const startRes = await fetch(API_BASE + '/api/jobs/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: url, filename: safeName, save_dir: saveDir })
-      });
-      const startData = await startRes.json().catch(() => ({}));
-      if (!startRes.ok) throw new Error(startData.error || 'Could not start download.');
+      const startRes = await startJobWithRetry({ url: url, filename: safeName, save_dir: saveDir });
+      const contentType = (startRes.headers.get('content-type') || '').toLowerCase();
+      const startData = contentType.includes('application/json')
+        ? await startRes.json().catch(() => ({}))
+        : {};
+      if (!startRes.ok) {
+        if (startRes.status === 404 || startRes.status === 405) {
+          // Older server without the job API: fall back to the synchronous endpoint.
+          await legacyDownload(url, safeName);
+          return;
+        }
+        if (startRes.status === 401) {
+          throw new Error('An old Link2MP3 server is still running. Quit it and run "link2mp3" again.');
+        }
+        throw new Error(startData.error || `Could not start download (HTTP ${startRes.status}). Close any old Link2MP3 window and run "link2mp3" again.`);
+      }
       const jobId = startData.job_id;
       if (!jobId) throw new Error('No job id returned.');
 
