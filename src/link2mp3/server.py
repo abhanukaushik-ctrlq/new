@@ -52,12 +52,73 @@ def _which(cmd: str) -> Optional[str]:
     return shutil.which(cmd)
 
 
+def _ssl_cert_file() -> Optional[str]:
+    """Return a usable CA bundle path (certifi first, then common system paths)."""
+    try:
+        import certifi
+        p = certifi.where()
+        if p and Path(p).exists():
+            return p
+    except Exception:
+        pass
+    for cand in [
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/usr/local/etc/openssl/cert.pem",
+        "/opt/homebrew/etc/openssl@3/cert.pem",
+        "/opt/homebrew/etc/ca-certificates/cert.pem",
+        "/usr/local/etc/ca-certificates/cert.pem",
+    ]:
+        if Path(cand).exists():
+            return cand
+    return None
+
+
+def _subprocess_env() -> Dict[str, str]:
+    """Environment for yt-dlp/ffmpeg with a valid CA bundle (fixes macOS SSL errors)."""
+    env = os.environ.copy()
+    cert = _ssl_cert_file()
+    if cert:
+        env.setdefault("SSL_CERT_FILE", cert)
+        env.setdefault("REQUESTS_CA_BUNDLE", cert)
+        env.setdefault("CURL_CA_BUNDLE", cert)
+    return env
+
+
+def _configure_ssl() -> None:
+    """Make in-process urllib requests trust the same CA bundle."""
+    cert = _ssl_cert_file()
+    if not cert:
+        return
+    os.environ.setdefault("SSL_CERT_FILE", cert)
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", cert)
+    os.environ.setdefault("CURL_CA_BUNDLE", cert)
+    try:
+        import ssl
+        ctx = ssl.create_default_context(cafile=cert)
+        ssl._create_default_https_context = lambda *a, **k: ctx  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
 def _yt_dlp_cmd() -> list[str]:
+    # Prefer the yt-dlp installed alongside this app (it bundles/uses certifi).
+    try:
+        import importlib.util
+        if importlib.util.find_spec("yt_dlp") is not None:
+            return [sys.executable, "-m", "yt_dlp"]
+    except Exception:
+        pass
     exe = _which("yt-dlp")
     if exe:
         return [exe]
     # fallback: python module
     return [sys.executable, "-m", "yt_dlp"]
+
+
+# Apply CA bundle config before any network call happens.
+_configure_ssl()
 
 
 def _cookies_file() -> Optional[str]:
@@ -148,6 +209,7 @@ def _run(cmd: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
         stderr=subprocess.PIPE,
         text=True,
         timeout=timeout,
+        env=_subprocess_env(),
     )
 
 
@@ -526,6 +588,7 @@ def _run_download_job(job_id: str, url: str, requested_name: str, save_dir: str,
             text=True,
             bufsize=1,
             universal_newlines=True,
+            env=_subprocess_env(),
         )
         assert proc.stdout is not None
         for raw in proc.stdout:
