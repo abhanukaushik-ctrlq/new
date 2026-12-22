@@ -274,18 +274,18 @@
         setStatus('Saved to: ' + final.saved_path, 'ok');
         // Also trigger browser download if user wants? No, it's already saved.
       } else {
-        // trigger browser download
+        // Trigger a direct browser download. Using the server URL (Content-Disposition:
+        // attachment) is reliable in Safari and avoids blob-URL failures on large MP3s.
         setStatus('Downloading file to your browser...', 'ok');
-        const fileRes = await fetch(API_BASE + '/api/jobs/' + encodeURIComponent(jobId) + '/file');
-        if (!fileRes.ok) {
-          const d = await fileRes.json().catch(() => ({}));
-          throw new Error(d.error || 'Could not download the file.');
-        }
-        const blob = await fileRes.blob();
-        if (!blob || blob.size === 0) throw new Error('Server returned an empty file.');
-        const disposition = fileRes.headers.get('Content-Disposition');
-        const finalName = filenameFromDisposition(disposition, (final.filename || (safeName + '.mp3')));
-        downloadBlob(blob, finalName);
+        const finalName = final.filename || (safeName + '.mp3');
+        const fileUrl = API_BASE + '/api/jobs/' + encodeURIComponent(jobId) + '/file';
+        const a = document.createElement('a');
+        a.href = fileUrl;
+        a.download = finalName;
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
         setStatus('Downloaded: ' + finalName, 'ok');
       }
     } catch (e) {

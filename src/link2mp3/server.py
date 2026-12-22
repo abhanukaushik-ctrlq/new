@@ -34,6 +34,70 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="")
 
+# In-memory job store (simple, single-user local app)
+JOBS: Dict[str, Dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
+
+
+def _job_update(job_id: str, **fields: Any) -> None:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            return
+        job.update(fields)
+        job["updated_at"] = time.time()
+
+
+def _job_get(job_id: str) -> Optional[Dict[str, Any]]:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        return dict(job) if job else None
+
+
+def _human_bytes(n: Any) -> str:
+    try:
+        n = float(n)
+    except Exception:
+        return "0 B"
+    units = ["B", "KB", "MB", "GB"]
+    for u in units:
+        if n < 1024 or u == units[-1]:
+            if u == "B":
+                return f"{int(n)} {u}"
+            return f"{n:.2f} {u}"
+        n /= 1024
+    return f"{n:.2f} GB"
+
+
+def _parse_yt_dlp_progress(line: str) -> Dict[str, Any]:
+    # Examples:
+    # [download]  35.0% of ~  12.34MiB at    2.34MiB/s ETA 00:05
+    # [download] 100% of   12.34MiB in 00:00:05 at 2.34MiB/s
+    out: Dict[str, Any] = {}
+    m = re.search(r"\[download\]\s+([0-9.]+)%\s+of\s+~?\s*([0-9.]+\s*[KMGTP]?i?B)", line)
+    if m:
+        out["percent"] = float(m.group(1))
+        out["total_text"] = m.group(2).replace(" ", "")
+    else:
+        m2 = re.search(r"\[download\]\s+([0-9.]+)%", line)
+        if m2:
+            out["percent"] = float(m2.group(1))
+    m = re.search(r"at\s+([0-9.]+\s*[KMGTP]?i?B/s|Unknown B/s)", line)
+    if m:
+        out["speed"] = m.group(1).replace(" ", "")
+    m = re.search(r"ETA\s+([0-9:]+)", line)
+    if m:
+        out["eta"] = m.group(1)
+    if "Destination:" in line:
+        out["status_text"] = "Downloading audio..."
+    if "[ExtractAudio]" in line:
+        out["status_text"] = "Converting to MP3..."
+        out["percent"] = max(out.get("percent", 0), 99.0)
+    if "has already been downloaded" in line:
+        out["percent"] = 100.0
+    return out
+
+
 # ----------------------------
 # Helpers
 # ----------------------------
@@ -149,8 +213,8 @@ def _yt_dlp_base_args() -> list[str]:
             args += ["--js-runtimes", "deno"]
     # More resilient defaults for cloud IPs / flaky networks.
     args += [
-        "--retries", "3",
-        "--fragment-retries", "3",
+        "--retries", "5",
+        "--fragment-retries", "5",
         "--extractor-args", "youtube:player_client=tv_embedded,android_vr,ios,web_safari,web_creator,mweb,default",
     ]
     cookies = _cookies_file()
@@ -162,23 +226,102 @@ def _yt_dlp_base_args() -> list[str]:
     return args
 
 
-def _ffmpeg_location() -> Optional[str]:
+def _ffmpeg_candidates() -> list[str]:
+    """All usable ffmpeg executables, including Homebrew paths when PATH is minimal (macOS Finder/Dock)."""
+    out: list[str] = []
     ff = _which("ffmpeg")
     if ff:
-        return str(Path(ff).parent)
-    for cand in ["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/snap/bin/ffmpeg", r"C:\ffmpeg\bin\ffmpeg.exe"]:
-        p = Path(cand)
-        if p.exists():
-            return str(p.parent)
-    # Fallback: imageio-ffmpeg bundled binary (if installed)
+        out.append(ff)
+    for cand in [
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "/opt/local/bin/ffmpeg",
+        "/usr/bin/ffmpeg",
+        "/snap/bin/ffmpeg",
+        r"C:\ffmpeg\bin\ffmpeg.exe",
+    ]:
+        if Path(cand).exists() and cand not in out:
+            out.append(cand)
+    # Fallback: imageio-ffmpeg bundled binary (its filename is not literally "ffmpeg",
+    # so we must invoke it by full path rather than relying on --ffmpeg-location dirs).
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and Path(exe).exists():
-            return str(Path(exe).parent)
+        if exe and Path(exe).exists() and exe not in out:
+            out.append(exe)
     except Exception:
         pass
-    return None
+    return out
+
+
+def _ffmpeg_exe() -> Optional[str]:
+    cands = _ffmpeg_candidates()
+    return cands[0] if cands else None
+
+
+def _ffmpeg_location() -> Optional[str]:
+    # yt-dlp accepts a full path to the ffmpeg binary (also works for imageio-ffmpeg's renamed binary).
+    return _ffmpeg_exe()
+
+
+def _find_downloaded_media(job_dir: Path) -> Optional[Path]:
+    """Return the largest completed media file downloaded into job_dir."""
+    candidates: list[Path] = []
+    for p in job_dir.iterdir():
+        if not p.is_file():
+            continue
+        name = p.name.lower()
+        if name.endswith((".part", ".ytdl", ".tmp", ".temp")):
+            continue
+        if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".json"}:
+            continue
+        candidates.append(p)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: p.stat().st_size, reverse=True)
+    return candidates[0]
+
+
+def _convert_to_mp3(src: Path, dest: Path, title: str = "", video_id: str = "", timeout: int = 600) -> None:
+    """Convert any audio/video file to MP3 with ffmpeg, trying fallback binaries/encoders."""
+    ffmpegs = _ffmpeg_candidates()
+    if not ffmpegs:
+        raise RuntimeError(
+            "ffmpeg was not found. Install it (macOS: brew install ffmpeg) and re-run the Link2MP3 installer."
+        )
+    extra_meta: list[str] = []
+    if title:
+        extra_meta += ["-metadata", f"title={title}"]
+    if video_id:
+        extra_meta += ["-metadata", f"comment={video_id}", "-metadata", f"ytid={video_id}"]
+
+    attempts = [
+        ["-acodec", "libmp3lame", "-q:a", "0"],
+        ["-acodec", "libmp3lame", "-b:a", "192k"],
+        ["-acodec", "libshine", "-b:a", "192k"],
+        ["-acodec", "mp3", "-b:a", "192k"],
+    ]
+    last_err = "ffmpeg conversion failed"
+    for ffmpeg in ffmpegs:
+        base = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-vn", "-map_metadata", "-1"] + extra_meta
+        for extra in attempts:
+            cmd = base + extra + ["-f", "mp3", str(dest)]
+            try:
+                p = _run(cmd, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                last_err = "ffmpeg conversion timed out"
+                continue
+            if p.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+                return
+            err = (p.stderr or p.stdout or "").strip()
+            if err:
+                last_err = err.splitlines()[-1]
+            try:
+                if dest.exists():
+                    dest.unlink()
+            except Exception:
+                pass
+    raise RuntimeError(f"MP3 conversion failed: {last_err}")
 
 
 def _is_youtube_url(url: str) -> bool:
@@ -415,15 +558,11 @@ def download():
             requested_name = _clean_filename(extra["spotify_title"])
 
         cmd = _yt_dlp_cmd() + _yt_dlp_base_args() + [
-            "-x", "--audio-format", "mp3", "--audio-quality", "0",
+            "-f", "bestaudio/best",
             "--no-playlist", "--no-warnings",
             "--no-overwrites",
             "-o", out_tpl,
         ]
-
-        ff_loc = _ffmpeg_location()
-        if ff_loc:
-            cmd += ["--ffmpeg-location", ff_loc]
         cmd += [target]
 
         p = _run(cmd, timeout=600)
@@ -432,16 +571,13 @@ def download():
             msg = msg.splitlines()[-1] if msg else "Download/conversion failed"
             return jsonify({"error": msg}), 500
 
-        mp3s = list(job_dir.glob("*.mp3"))
-        if not mp3s:
-            files = [p for p in job_dir.iterdir() if p.is_file()]
-            if not files:
-                return jsonify({"error": "No output file was produced."}), 500
-            mp3s = files  # type: ignore
+        downloaded = _find_downloaded_media(job_dir)
+        if not downloaded:
+            return jsonify({"error": "No output file was produced."}), 500
 
-        mp3s.sort(key=lambda p: p.stat().st_size, reverse=True)
-        src = mp3s[0]
         final_name = requested_name + ".mp3"
+        src = job_dir / final_name
+        _convert_to_mp3(downloaded, src, title=requested_name)
 
         resp = send_file(
             str(src),
@@ -511,15 +647,16 @@ def _manifest_add(save_dir: Path, video_id: str, filename: str) -> None:
 
 
 def _ffprobe_video_id(path: Path) -> Optional[str]:
-    ffmpeg = _which("ffmpeg")
+    ffmpeg = _ffmpeg_exe()
     if not ffmpeg:
         return None
     try:
         # ffmpeg prints metadata to stderr when outputting nothing
         r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path), "-f", "ffmetadata", "-"],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20,
+                           env=_subprocess_env())
         text = (r.stdout or "") + "\n" + (r.stderr or "")
-        m = re.search(r"ytid\s*[:=]\s*([A-Za-z0-9_-]{6,})", text, re.I)
+        m = re.search(r"(?:ytid|comment)\s*[:=]\s*([A-Za-z0-9_-]{6,})", text, re.I)
         if m:
             return m.group(1)
         m = re.search(r"(?:youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{6,})", text)
@@ -566,60 +703,59 @@ def _run_download_job(job_id: str, url: str, requested_name: str, save_dir: str,
             requested_name = _clean_filename(extra["spotify_title"])
 
         cmd = _yt_dlp_cmd() + _yt_dlp_base_args() + [
-            "-x", "--audio-format", "mp3", "--audio-quality", "0",
-            "--embed-thumbnail", "--add-metadata",
-            "--convert-thumbnails", "jpg",
+            "-f", "bestaudio/best",
             "--no-playlist", "--no-warnings", "--newline", "--progress",
             "-o", out_tpl,
         ]
-        # embed video id in metadata for duplicate detection
-        if video_id:
-            cmd += ["--parse-metadata", f"{video_id}:%(meta_comment)s", "--parse-metadata", "ytid:%(meta_comment)s"]
-        ff_loc = _ffmpeg_location()
-        if ff_loc:
-            cmd += ["--ffmpeg-location", ff_loc]
         cmd += [target]
 
         _job_update(job_id, phase="downloading", status_text="Starting download...", percent=2.0)
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            universal_newlines=True,
-            env=_subprocess_env(),
-        )
-        assert proc.stdout is not None
-        for raw in proc.stdout:
-            line = raw.strip()
-            if not line:
-                continue
-            update: Dict[str, Any] = {"last_line": line[-300:]}
-            prog = _parse_yt_dlp_progress(line)
-            update.update(prog)
-            if "percent" in update:
-                # map download percent to 2..95
-                pct = float(update["percent"])
-                update["percent"] = 2.0 + (pct * 0.93)
-            _job_update(job_id, **update)
+        rc = 1
+        for attempt in range(2):
+            if attempt > 0:
+                _job_update(job_id, status_text="Download hiccup, retrying...")
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                universal_newlines=True,
+                env=_subprocess_env(),
+            )
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                line = raw.strip()
+                if not line:
+                    continue
+                update: Dict[str, Any] = {"last_line": line[-300:]}
+                prog = _parse_yt_dlp_progress(line)
+                update.update(prog)
+                if "percent" in update:
+                    # map download percent to 2..95
+                    pct = float(update["percent"])
+                    update["percent"] = 2.0 + (pct * 0.93)
+                _job_update(job_id, **update)
 
-        rc = proc.wait(timeout=600)
+            rc = proc.wait(timeout=600)
+            if rc == 0:
+                break
+
         if rc != 0:
-            last = (_job_get(job_id) or {}).get("last_line") or "Download/conversion failed"
+            last = (_job_get(job_id) or {}).get("last_line") or "Download failed"
             _job_update(job_id, status="error", error=str(last), status_text="Failed")
             return
 
-        mp3s = list(job_dir.glob("*.mp3"))
-        if not mp3s:
-            files = [p for p in job_dir.iterdir() if p.is_file()]
-            if not files:
-                _job_update(job_id, status="error", error="No output file was produced.", status_text="Failed")
-                return
-            mp3s = files  # type: ignore
-        mp3s.sort(key=lambda p: p.stat().st_size, reverse=True)
-        src = mp3s[0]
+        src = _find_downloaded_media(job_dir)
+        if not src:
+            _job_update(job_id, status="error", error="No output file was produced.", status_text="Failed")
+            return
         final_name = _clean_filename(requested_name) + ".mp3"
+
+        # Convert to MP3 ourselves (more reliable than yt-dlp postprocessing on macOS/Linux/Windows).
+        _job_update(job_id, phase="converting", percent=96.0, status_text="Converting to MP3...")
+        final_path = job_dir / final_name
+        _convert_to_mp3(src, final_path, title=requested_name, video_id=video_id)
 
         # Copy to save_dir if requested (USB/folder)
         saved_path = None
@@ -629,8 +765,8 @@ def _run_download_job(job_id: str, url: str, requested_name: str, save_dir: str,
                 _job_update(job_id, status="error", error=f"Save folder not found: {dest_dir}", status_text="Failed")
                 return
             dest = dest_dir / final_name
-            _job_update(job_id, phase="saving", percent=96.0, status_text=f"Saving to folder: {dest_dir}")
-            shutil.copy2(str(src), str(dest))
+            _job_update(job_id, phase="saving", percent=98.0, status_text=f"Saving to folder: {dest_dir}")
+            shutil.copy2(str(final_path), str(dest))
             # Ensure it's fully written (important for USB drives)
             try:
                 with open(dest, "rb") as _f:
@@ -649,10 +785,7 @@ def _run_download_job(job_id: str, url: str, requested_name: str, save_dir: str,
                 except Exception:
                     pass
 
-        # Keep a copy for browser download
-        final_path = job_dir / final_name
-        if src.resolve() != final_path.resolve():
-            shutil.copy2(str(src), str(final_path))
+        # final_path was produced by _convert_to_mp3 and is kept for browser download
         size = final_path.stat().st_size
 
         _job_update(job_id,
